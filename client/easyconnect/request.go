@@ -779,3 +779,50 @@ func (c *Client) requestIPKeepAliveLoop() {
 		}
 	}
 }
+
+// ErrLogoutUnsupported is returned when the gateway does not implement the
+// logout endpoint. Callers should treat it as a successful best-effort logout.
+var ErrLogoutUnsupported = errors.New("gateway does not support logout")
+
+// Logout asks the gateway to invalidate the current TWFID session. It is
+// best-effort: some gateway versions return 404 or an HTML page, so callers
+// should not treat failure as fatal. The HTTP client dials the gateway through
+// the underlay dialer, so this still works after the tunnel is torn down.
+func (c *Client) Logout(ctx context.Context) error {
+	if c == nil || strings.TrimSpace(c.twfID) == "" {
+		return nil
+	}
+	u := url.URL{
+		Scheme: "https",
+		Host:   c.server,
+		Path:   "/por/logout.csp",
+	}
+	q := url.Values{}
+	q.Set("twfid", c.twfID)
+	q.Set("apiversion", "1")
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Cookie", "TWFID="+c.twfID)
+	req.Header.Set("User-Agent", "EasyConnect_Linux_Ubuntu")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func(Body io.ReadCloser) {
+		_ = Body.Close()
+	}(resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+
+	if resp.StatusCode == http.StatusNotFound {
+		return ErrLogoutUnsupported
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("logout: unexpected status %d", resp.StatusCode)
+	}
+	return nil
+}
