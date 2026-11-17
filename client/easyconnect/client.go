@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mythologyli/zju-connect/client"
@@ -92,6 +93,23 @@ type Client struct {
 	closeOnce          sync.Once
 	graphCodeFile      string
 	challengeHandler   authchallenge.Handler
+
+	// onDegraded reports non-fatal tunnel health problems (Count==0 means
+	// recovered) so front-ends can surface "connected but not usable" early.
+	onDegraded      func(kind string, err error, count int)
+	keepaliveFailed atomic.Int32
+}
+
+// SetDegradedHandler registers a callback for keepalive/L3 stream degradation.
+// The callback may be invoked from background goroutines and must be quick.
+func (c *Client) SetDegradedHandler(fn func(kind string, err error, count int)) {
+	c.onDegraded = fn
+}
+
+func (c *Client) reportDegraded(kind string, err error, count int) {
+	if fn := c.onDegraded; fn != nil {
+		fn(kind, err, count)
+	}
 }
 
 func NewClient(options Options) *Client {
@@ -368,6 +386,13 @@ func (c *Client) runSessionKeepAlive(ticks <-chan time.Time, requestTimeout time
 					return
 				}
 				log.Printf("update_session keepalive failed: %v", err)
+				// One missed keepalive can be a transient RTT spike; two in a row
+				// means the tunnel is no longer healthy even if the socket is up.
+				if failures := c.keepaliveFailed.Add(1); failures >= 2 {
+					c.reportDegraded("keepalive", err, int(failures))
+				}
+			} else if previous := c.keepaliveFailed.Swap(0); previous > 0 {
+				c.reportDegraded("keepalive", nil, 0)
 			}
 		}
 	}
