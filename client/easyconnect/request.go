@@ -45,6 +45,58 @@ type LoginError struct {
 	ErrorMsg  string `xml:"ErrorMsg"`
 }
 
+// PasswordNoticeError means the gateway accepted the password but redirected
+// the login to its profile/password page (perinfo.csp) instead of completing
+// the session. Sangfor M7.6.8R2 does this with <Result>0</Result> and a
+// "password auth success" message when the account must update or confirm its
+// password (pwpErrorCode 2), or for a cert profile redirect (16, which callers
+// treat as success). Without this, the client reports a bogus login failure.
+type PasswordNoticeError struct {
+	Code     string
+	Location string
+}
+
+func (e *PasswordNoticeError) Error() string {
+	msg := "login accepted, but the gateway requires a password/profile step"
+	if e.Code != "" {
+		msg += " (pwp code " + e.Code + ")"
+	}
+	if e.Location != "" {
+		msg += " at " + e.Location
+	}
+	return msg
+}
+
+var (
+	pwpCodeRe      = regexp.MustCompile(`<pwpErrorCode>(\d+)</pwpErrorCode>`)
+	noteLocationRe = regexp.MustCompile(`(?s)<Note><!\[CDATA\[(.*?)\]\]></Note>`)
+)
+
+// parseLoginNotice detects the advisory-success response shape: the message
+// says authentication succeeded and a TwfID is present, but Result is 0 and a
+// pwpErrorCode marks a profile/password action.
+func parseLoginNotice(response string) *PasswordNoticeError {
+	lower := strings.ToLower(response)
+	if !strings.Contains(lower, "password auth success") && !strings.Contains(lower, "login successfully") {
+		return nil
+	}
+	if !strings.Contains(response, "<TwfID>") {
+		return nil
+	}
+	code := ""
+	if m := pwpCodeRe.FindStringSubmatch(response); m != nil {
+		code = m[1]
+	}
+	if code == "" || code == "0" {
+		return nil
+	}
+	location := ""
+	if m := noteLocationRe.FindStringSubmatch(response); m != nil {
+		location = strings.TrimSpace(m[1])
+	}
+	return &PasswordNoticeError{Code: code, Location: location}
+}
+
 func (e *LoginError) Error() string {
 	message := firstNonEmpty(e.Note, e.ErrorMsg, e.Message)
 	if message == "" {
@@ -271,11 +323,28 @@ func (c *Client) loginAuthAndPsw(graphCodeFile string) error {
 		return errors.New("Not implemented auth: " + buf.String())
 	}
 
-	if !strings.Contains(buf.String(), "<Result>1</Result>") {
+	response := buf.String()
+	if !strings.Contains(response, "<Result>1</Result>") {
+		// M7.6.8R2 can return Result=0 together with "password auth success"
+		// and a pwpErrorCode: authentication worked, but the gateway wants a
+		// profile/password step. Keep the TWFID so the message points at the
+		// right session, and do not disguise it as bad credentials.
+		if notice := parseLoginNotice(response); notice != nil {
+			if twfIDMatch := regexp.MustCompile(`<TwfID>(.*)</TwfID>`).FindSubmatch(buf.Bytes()); twfIDMatch != nil {
+				c.twfID = string(twfIDMatch[1])
+				log.Printf("Update TWFID: %s", c.twfID)
+			}
+			if notice.Code == "16" {
+				log.Printf("Login succeeded (pwpErrorCode=16 profile redirect ignored)")
+				return nil
+			}
+			log.Printf("Login needs user action: %s", notice)
+			return notice
+		}
 		// Keep the raw XML in the log for diagnostics, but never put it in the
 		// user-facing error: gateways may return a large HTML/XML body.
-		log.Printf("Login failed: %s", buf.String())
-		if loginErr := parseLoginError(buf.String()); loginErr != nil {
+		log.Printf("Login failed: %s", response)
+		if loginErr := parseLoginError(response); loginErr != nil {
 			return loginErr
 		}
 		return errors.New("login failed: gateway returned an unrecognized response")
