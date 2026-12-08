@@ -70,7 +70,13 @@ type Client struct {
 	rawRequestTimeout time.Duration
 
 	twfID string
-	token *[48]byte
+	// csrfCode is the CSRF random code used for the login request; the
+	// password-change endpoint expects the same token.
+	csrfCode string
+	// passwordNotice is set when a successful login still asks the account to
+	// update its password (pwpErrorCode/pwdRemaintm).
+	passwordNotice *PasswordNotice
+	token          *[48]byte
 
 	lineList []string
 

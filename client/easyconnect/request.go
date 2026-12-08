@@ -52,8 +52,10 @@ type LoginError struct {
 // password (pwpErrorCode 2), or for a cert profile redirect (16, which callers
 // treat as success). Without this, the client reports a bogus login failure.
 type PasswordNoticeError struct {
-	Code     string
-	Location string
+	Code      string
+	Location  string
+	Remaining string
+	MinLen    string
 }
 
 func (e *PasswordNoticeError) Error() string {
@@ -70,7 +72,59 @@ func (e *PasswordNoticeError) Error() string {
 var (
 	pwpCodeRe      = regexp.MustCompile(`<pwpErrorCode>(\d+)</pwpErrorCode>`)
 	noteLocationRe = regexp.MustCompile(`(?s)<Note><!\[CDATA\[(.*?)\]\]></Note>`)
+	pwdRemainRe    = regexp.MustCompile(`(?i)<pwdRemaintm>(.*?)</pwdRemaintm>`)
+	pwdMinLenRe    = regexp.MustCompile(`(?i)<pwdMinLen>(.*?)</pwdMinLen>`)
 )
+
+// PasswordNotice is the password-policy/expiry signal a gateway can include in
+// an otherwise successful login. Sangfor's own client opens its password-change
+// screen when ErrorCode=1 and pwpErrorCode is non-zero; the tunnel itself is
+// usually up, but the account must update the password.
+type PasswordNotice struct {
+	Code      string // pwpErrorCode bitmask (1 min length, 8 no username, ...)
+	Remaining string // pwdRemaintm: remaining validity, as reported by the gateway
+	MinLen    string
+}
+
+// Required reports whether the notice asks for a password change. The
+// pwpErrorCode is the signal Sangfor's client uses; pwdRemaintm alone is
+// informational (a normal login can report the remaining validity).
+func (n *PasswordNotice) Required() bool {
+	if n == nil {
+		return false
+	}
+	code := strings.TrimSpace(n.Code)
+	return code != "" && code != "0"
+}
+
+func (n *PasswordNotice) String() string {
+	if n == nil {
+		return ""
+	}
+	return "pwp=" + n.Code + " remaining=" + n.Remaining + " minlen=" + n.MinLen
+}
+
+// parsePasswordNotice extracts the notice from an Auth response. A pwp code of
+// 0 and no remaining time means nothing to do.
+func parsePasswordNotice(body string) *PasswordNotice {
+	notice := &PasswordNotice{}
+	if m := pwpCodeRe.FindStringSubmatch(body); m != nil {
+		notice.Code = m[1]
+	}
+	if m := pwdRemainRe.FindStringSubmatch(body); m != nil {
+		notice.Remaining = strings.TrimSpace(m[1])
+	}
+	if m := pwdMinLenRe.FindStringSubmatch(body); m != nil {
+		notice.MinLen = strings.TrimSpace(m[1])
+	}
+	if !notice.Required() {
+		return nil
+	}
+	return notice
+}
+
+// PasswordNotice returns the notice from the last successful login, or nil.
+func (c *Client) PasswordNotice() *PasswordNotice { return c.passwordNotice }
 
 // parseLoginNotice detects the advisory-success response shape: the message
 // says authentication succeeded and a TwfID is present, but Result is 0 and a
@@ -207,6 +261,7 @@ func (c *Client) loginAuthAndPsw(graphCodeFile string) error {
 	password := c.password
 	if csrfMatch != nil {
 		csrfCode = string(csrfMatch[1])
+		c.csrfCode = csrfCode
 		log.Printf("CSRF Code: %s", csrfCode)
 		password += "_" + csrfCode
 	} else {
@@ -334,6 +389,10 @@ func (c *Client) loginAuthAndPsw(graphCodeFile string) error {
 				c.twfID = string(twfIDMatch[1])
 				log.Printf("Update TWFID: %s", c.twfID)
 			}
+			if parsed := parsePasswordNotice(response); parsed != nil {
+				notice.Remaining = parsed.Remaining
+				notice.MinLen = parsed.MinLen
+			}
 			if notice.Code == "16" {
 				log.Printf("Login succeeded (pwpErrorCode=16 profile redirect ignored)")
 				return nil
@@ -357,6 +416,13 @@ func (c *Client) loginAuthAndPsw(graphCodeFile string) error {
 	}
 
 	log.Printf("TWFID has been authorized")
+
+	if notice := parsePasswordNotice(response); notice != nil {
+		c.passwordNotice = notice
+		log.Printf("Password action required: %s", notice)
+	} else {
+		c.passwordNotice = nil
+	}
 
 	return nil
 }
