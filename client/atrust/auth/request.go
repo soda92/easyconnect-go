@@ -700,6 +700,14 @@ func (s *Session) ClientResource() ([]byte, error) {
 	return body, nil
 }
 
+// FetchCheckCode returns the current graphical CAPTCHA image using the
+// session's anonymous cookies. It is safe to call before any credential is
+// sent: the gateway only needs the sid established by authConfig. Every call
+// rotates the image and the bound cgid.
+func (s *Session) FetchCheckCode() ([]byte, error) {
+	return s.checkCode()
+}
+
 func (s *Session) checkCode() ([]byte, error) {
 	log.Println("Perform GET /passport/v1/public/checkCode")
 
