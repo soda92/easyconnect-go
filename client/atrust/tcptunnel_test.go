@@ -871,7 +871,7 @@ func TestDialTCPRejectsTCPPrefL3DomainWithoutFallback(t *testing.T) {
 	}
 	ctx := context.WithValue(context.Background(), resolve.ContextKeyDomainResource, resource)
 	_, err := atrustClient.DialTCP(ctx, &net.TCPAddr{IP: net.IPv4(192, 0, 2, 120), Port: 2222})
-	if !errors.Is(err, client.ErrResourceNotFound) || !strings.Contains(err.Error(), "prefers L3 tunnel") {
+	if !errors.Is(err, client.ErrTCPPrefersL3) || !strings.Contains(err.Error(), "prefers L3 tunnel") {
 		t.Fatalf("DialTCP() error = %v, want TCP-prefers-L3 rejection", err)
 	}
 }

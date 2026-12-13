@@ -11,6 +11,12 @@ import (
 
 var ErrResourceNotFound = errors.New("resource not found")
 
+// ErrTCPPrefersL3 reports that a TCP destination is authorized but the gateway
+// wants it carried over the L3 packet tunnel instead of the TCP tunnel. Callers
+// that can choose a transport should fall back to L3 on this error; it is not a
+// denial like ErrResourceNotFound.
+var ErrTCPPrefersL3 = errors.New("resource prefers L3 tunnel")
+
 type DialContextFunc func(context.Context, string, string) (net.Conn, error)
 
 // UnderlayDialer provides network connections used to reach the VPN server.
